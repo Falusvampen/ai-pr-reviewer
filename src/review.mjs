@@ -25,7 +25,7 @@ Strict Rules:
 - Use \`"bug"\` for confirmed bugs or security issues and \`"suggestion"\` for improvements. Never state that something is a confirmed bug if it depends on code outside the diff. Phrase issues that depend on unseen code as brief verification questions and use \`"verify"\`. Apply the same distinction in the summary. Never return \`"REQUEST_CHANGES"\` based solely on unverified assumptions.
 - Each added (\`+\`) and context (\` \`) line in the diff is prefixed with \`L<lineNumber>: \` indicating its exact RIGHT-side line number in the new file. Use that exact integer for \`line\`.
 - Provide at most ${maxInlineComments} inline comments total. If everything looks good, return an empty \`comments\` array and \`"APPROVE"\`.
-- Respond with STRICTLY valid JSON only (no markdown code fences, no prose outside the JSON object) matching this exact schema:
+- Return only a raw, valid JSON object matching this schema. Do not wrap it in outer Markdown code fences (\`\`\`) or include prose before or after the object:
 {
   "verdict": "APPROVE" | "COMMENT" | "REQUEST_CHANGES",
   "summary": "Brief 1-2 sentence overall summary in Markdown.",
@@ -77,29 +77,35 @@ function normalizeCommentCategory(category) {
   return Object.hasOwn(COMMENT_LABELS, normalized) ? normalized : "suggestion";
 }
 
-/**
- * Defensively strip markdown fences if present and parse the LLM JSON response.
- */
-export function parseLLMReview(rawContent, maxInlineComments) {
-  let cleaned = rawContent.trim();
+function parseReviewJson(rawContent) {
+  const cleaned = rawContent.trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "");
 
-  // Strip ```json ... ``` or ``` ... ``` fences if the model included them
-  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenceMatch) {
-    cleaned = fenceMatch[1].trim();
-  } else {
+  try {
+    return JSON.parse(cleaned);
+  } catch {
     const firstBrace = cleaned.indexOf("{");
     const lastBrace = cleaned.lastIndexOf("}");
     if (firstBrace !== -1 && lastBrace > firstBrace) {
-      cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+      try {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // Report a bounded excerpt instead of the parser's raw diagnostic.
+      }
     }
   }
 
-  let parsed;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch (err) {
-    throw new Error(`Failed to parse LLM response as JSON: ${err.message}`);
+  const snippet = cleaned.slice(0, 200)
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ")
+    .trim();
+  throw new Error(`Failed to parse LLM response as JSON: ${snippet || "(empty response)"}`);
+}
+
+export function parseLLMReview(rawContent, maxInlineComments) {
+  const parsed = parseReviewJson(rawContent);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("LLM review response must be a JSON object.");
   }
 
   const allowedVerdicts = new Set(["APPROVE", "COMMENT", "REQUEST_CHANGES"]);
