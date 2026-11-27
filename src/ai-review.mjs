@@ -2,6 +2,7 @@
 import {
   callLLM,
   getRawDiff,
+  hasExistingReviewForCommit,
   loadReviewContext,
   postPRReview,
 } from "./clients.mjs";
@@ -40,6 +41,20 @@ function parseArgs(argv) {
   return { isLocal: false, localPath: null };
 }
 
+function sanitizeErrorMessage(error, secrets) {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of secrets) {
+    if (secret) message = message.replaceAll(secret, "[redacted]");
+  }
+
+  // Escape workflow command data so errors cannot inject additional log commands.
+  return message
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+}
+
 async function main() {
   const { isLocal, localPath } = parseArgs(process.argv);
 
@@ -51,6 +66,8 @@ async function main() {
   };
   const botName = process.env.BOT_NAME?.trim() || "🤖 AI Tech Lead Review";
   const model = process.env.LLM_MODEL || "google/gemini-4-argon";
+  const llmApiKey =
+    process.env.LLM_API_KEY || process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY;
   const maxDiffChars = readIntegerEnv("MAX_DIFF_CHARS", 30_000, 1);
   const maxInlineComments = readIntegerEnv("MAX_INLINE_COMMENTS", 5, 0);
 
@@ -68,6 +85,11 @@ async function main() {
       return;
     }
 
+    if (!isLocal && await hasExistingReviewForCommit(github, botName)) {
+      console.log("An AI PR review already exists for this commit. Skipping AI review.");
+      return;
+    }
+
     const { annotatedDiff, validLines } = annotateDiffWithLineNumbers(diff);
     const adrContext = await loadReviewContext(
       process.env.REVIEW_CONTEXT_DIR || ".github/review-context",
@@ -82,10 +104,7 @@ async function main() {
     const { content, usage } = await callLLM({
       systemPrompt,
       userPrompt,
-      apiKey:
-        process.env.LLM_API_KEY ||
-        process.env.OPENROUTER_API_KEY ||
-        process.env.OPENAI_API_KEY,
+      apiKey: llmApiKey,
       baseUrl:
         process.env.LLM_BASE_URL ||
         process.env.OPENROUTER_BASE_URL ||
@@ -130,7 +149,13 @@ async function main() {
       });
     }
   } catch (error) {
-    console.error(`AI PR review failed: ${error.message}`);
+    const message = sanitizeErrorMessage(error, [github.token, llmApiKey]);
+    if (!isLocal && process.env.FAIL_ON_ERROR !== "true") {
+      console.log(`::warning::AI PR Review skipped due to error: ${message}`);
+      process.exitCode = 0;
+      return;
+    }
+    console.error(`AI PR review failed: ${message}`);
     process.exitCode = 1;
   }
 }
