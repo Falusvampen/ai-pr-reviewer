@@ -34,7 +34,7 @@ inputs:
   max-diff-chars:
     description: 'Maximum diff characters before line annotation and truncation notice'
     required: false
-    default: '12000'
+    default: '30000'
   max-inline-comments:
     description: 'Maximum inline comments per review (0 disables them)'
     required: false

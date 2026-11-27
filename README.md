@@ -76,7 +76,7 @@ The reviewer skips common lockfiles, build output under `dist/` and `build/`, bi
 | `reasoning-effort` | No | Empty | Optional reasoning effort for supported models. Accepts `low`, `medium`, `high`, or `minimal`. Leave empty for the model default. |
 | `review-context-dir` | No | `.github/review-context` | Markdown context directory relative to the workspace. |
 | `bot-name` | No | `🤖 AI Tech Lead Review` | Review heading. |
-| `max-diff-chars` | No | `12000` | Positive integer character budget before line annotation. |
+| `max-diff-chars` | No | `30000` | Positive integer character budget before line annotation. |
 | `max-inline-comments` | No | `5` | Nonnegative integer comment limit. Use `0` to disable inline comments. |
 
 ## Security & Enterprise Usage
