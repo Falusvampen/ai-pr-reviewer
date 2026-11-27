@@ -1,0 +1,58 @@
+name: 'AI PR Reviewer'
+description: 'Self-contained AI Pull Request Reviewer using Node 20 ESM with zero dependencies'
+branding:
+  icon: 'git-pull-request'
+  color: 'blue'
+
+inputs:
+  github-token:
+    description: 'GitHub token for fetching PR diffs and posting reviews'
+    required: true
+  llm-api-key:
+    description: 'API key for the OpenAI-compatible LLM endpoint'
+    required: true
+  llm-base-url:
+    description: 'Base URL for the OpenAI-compatible LLM API'
+    required: false
+    default: 'https://openrouter.ai/api/v1'
+  llm-model:
+    description: 'LLM model identifier'
+    required: false
+    default: 'google/gemini-4-argon'
+  review-context-dir:
+    description: 'Directory containing markdown ADR/policy files for review context'
+    required: false
+    default: '.github/review-context'
+  bot-name:
+    description: 'Heading displayed on each review'
+    required: false
+    default: '🤖 AI Tech Lead Review'
+  max-diff-chars:
+    description: 'Maximum diff characters before line annotation and truncation notice'
+    required: false
+    default: '12000'
+  max-inline-comments:
+    description: 'Maximum inline comments per review (0 disables them)'
+    required: false
+    default: '5'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run AI PR Review
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        LLM_API_KEY: ${{ inputs.llm-api-key }}
+        LLM_BASE_URL: ${{ inputs.llm-base-url }}
+        LLM_MODEL: ${{ inputs.llm-model }}
+        REVIEW_CONTEXT_DIR: ${{ inputs.review-context-dir }}
+        BOT_NAME: ${{ inputs.bot-name }}
+        MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        MAX_INLINE_COMMENTS: ${{ inputs.max-inline-comments }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+      run: node "${{ github.action_path }}/src/ai-review.mjs"
