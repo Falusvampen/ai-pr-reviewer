@@ -39,6 +39,8 @@ jobs:
 
 The base branch supplies the trusted review context. GitHub's API supplies the diff. This example runs on same-repository PRs because standard fork-triggered runs restrict secrets and write access. Self-hosted runners need Node.js 20 or newer and Bash on `PATH`. [GitHub pull request events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
+The workflow cancels stale runs when new commits arrive. Before calling the model, the action also checks for an existing review with the configured bot heading on the same commit.
+
 ## Custom Bot Name & Logo
 
 Use `bot-name` to set the review heading. For a branded review author, register a GitHub App with your organization's name and logo, disable webhooks, grant **Pull requests: Read and write**, and install it on the repository. Save its App ID as `REVIEW_APP_ID` and private key as the `REVIEW_APP_PRIVATE_KEY` secret. GitHub Actions creates the installation token on the runner without a hosted server. [GitHub App branding](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-custom-badge-for-your-github-app) · [Installation token action](https://github.com/actions/create-github-app-token/tree/v1)
@@ -78,6 +80,7 @@ The reviewer skips common lockfiles, build output under `dist/` and `build/`, bi
 | `bot-name` | No | `🤖 AI Tech Lead Review` | Review heading. |
 | `max-diff-chars` | No | `30000` | Positive integer character budget before line annotation. |
 | `max-inline-comments` | No | `5` | Nonnegative integer comment limit. Use `0` to disable inline comments. |
+| `fail-on-error` | No | `false` | Use `true` to fail the workflow job if the review encounters an error. By default, the action emits a warning and exits successfully. |
 
 ## Security & Enterprise Usage
 
