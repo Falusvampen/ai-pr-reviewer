@@ -7,7 +7,9 @@ import {
 } from "../src/diff.mjs";
 import {
   buildReviewBody,
+  buildSystemPrompt,
   buildUserPrompt,
+  parseLLMReview,
   resolveReviewVerdict,
   sanitizeMarkdownImages,
   validateComments,
@@ -212,9 +214,53 @@ test("keeps valid comments and moves out-of-range comments to fallback notes", (
 
   assert.deepEqual(validateComments(comments, validLines), {
     validInlineComments: [
-      { path: "src/main.js", line: 4, side: "RIGHT", body: "Check input. [image removed]" },
+      {
+        path: "src/main.js",
+        line: 4,
+        side: "RIGHT",
+        body: "🔵 **Suggestion:** Check input. [image removed]",
+      },
     ],
-    fallbackNotes: ["- **`src/main.js:6`**: Handle the empty case."],
+    fallbackNotes: ["- 🔵 **Suggestion:** **`src/main.js:6`**: Handle the empty case."],
+  });
+});
+
+test("normalizes model comment categories and defaults unknown or missing values", () => {
+  const { comments } = parseLLMReview(JSON.stringify({
+    comments: [
+      { category: " BUG " },
+      { category: "Verify" },
+      { category: "suggestion" },
+      { category: "constructor" },
+      { category: 3 },
+      {},
+    ],
+  }), 6);
+
+  assert.deepEqual(comments.map(({ category }) => category), [
+    "bug", "verify", "suggestion", "suggestion", "suggestion", "suggestion",
+  ]);
+});
+
+test("labels inline comments and fallback notes after sanitizing their bodies", () => {
+  const path = "src/main.js";
+  const validLines = new Map([[path, new Set([4, 5])]]);
+  const comments = [
+    { path, line: 4, category: " BUG ", body: 'Missing check. <img src="example.png">' },
+    { path, line: 5, category: "Verify", body: "Does the caller validate this?" },
+    { path, line: 6, category: "verify", body: "Does the API require this? ![ref][example]" },
+    { path, line: 7, category: "bug", body: "This branch is unreachable." },
+  ];
+
+  assert.deepEqual(validateComments(comments, validLines), {
+    validInlineComments: [
+      { path, line: 4, side: "RIGHT", body: "🔴 **Bug / Security:** Missing check. [image removed]" },
+      { path, line: 5, side: "RIGHT", body: "🟡 **Verify:** Does the caller validate this?" },
+    ],
+    fallbackNotes: [
+      "- 🟡 **Verify:** **`src/main.js:6`**: Does the API require this? [image removed]",
+      "- 🔴 **Bug / Security:** **`src/main.js:7`**: This branch is unreachable.",
+    ],
   });
 });
 
@@ -228,6 +274,7 @@ const review = {
   truncated: false,
   skippedFiles: [],
 };
+const reviewFooter = "*Diff-only review · Verify against full codebase · Model: `test-model`";
 
 test("downgrades only approvals on truncated diffs", () => {
   assert.equal(resolveReviewVerdict("APPROVE", true), "COMMENT");
@@ -247,7 +294,7 @@ test("shows cached tokens and the rounded share of prompt tokens in the footer",
     },
   });
 
-  assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens (1,800 cached · 66%) · $0.0100 USD*"));
+  assert.ok(body.endsWith(`${reviewFooter} · 3,163 tokens (1,800 cached · 66%) · $0.0100 USD*`));
 });
 
 test("shows the cached count without a percentage when prompt tokens are unavailable or invalid", () => {
@@ -261,7 +308,7 @@ test("shows the cached count without a percentage when prompt tokens are unavail
       },
     });
 
-    assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens (1,800 cached)*"));
+    assert.ok(body.endsWith(`${reviewFooter} · 3,163 tokens (1,800 cached)*`));
   }
 });
 
@@ -276,7 +323,7 @@ test("keeps the token footer unchanged when cached tokens are unavailable or inv
       },
     });
 
-    assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens*"));
+    assert.ok(body.endsWith(`${reviewFooter} · 3,163 tokens*`));
   }
 });
 
@@ -292,7 +339,7 @@ test("formats direct provider cost and gives it precedence over upstream cost", 
 
   assert.equal(body,
     "## Review Bot\n\n**Verdict:** COMMENT\n\nReview summary.\n\n---\n\n" +
-    "*Model: `test-model` · 1,234 tokens · $0.012345 USD*",
+    `${reviewFooter} · 1,234 tokens · $0.012345 USD*`,
   );
 });
 
@@ -300,8 +347,18 @@ test("uses BYOK upstream cost when direct provider cost is zero or missing", () 
   const cost_details = { upstream_inference_cost: 0.0025 };
   for (const usage of [{ cost: 0, cost_details }, { cost_details }]) {
     const body = buildReviewBody({ ...review, usage });
-    assert.ok(body.endsWith("*Model: `test-model` · Token count unavailable · $0.0025 USD*"));
+    assert.ok(body.endsWith(`${reviewFooter} · Token count unavailable · $0.0025 USD*`));
   }
+});
+
+test("instructs the model to treat assumptions about unseen code as verification questions", () => {
+  const prompt = buildSystemPrompt("", 5);
+
+  assert.match(prompt, /only see the code shown in the PR diff/);
+  assert.match(prompt, /Never state that something is a confirmed bug if it depends on code outside the diff/);
+  assert.match(prompt, /brief verification questions and use `"verify"`/);
+  assert.match(prompt, /Never return `"REQUEST_CHANGES"` based solely on unverified assumptions/);
+  assert.ok(prompt.includes('"category": "bug" | "verify" | "suggestion"'));
 });
 
 test("XML-escapes PR metadata and diff content in the user prompt", () => {
