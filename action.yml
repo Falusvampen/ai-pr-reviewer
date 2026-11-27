@@ -39,6 +39,10 @@ inputs:
     description: 'Maximum inline comments per review (0 disables them)'
     required: false
     default: '5'
+  fail-on-error:
+    description: 'Fail the workflow job if the AI review encounters an error (e.g., API outage). Defaults to false so temporary outages never block PR merges.'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -60,6 +64,7 @@ runs:
         BOT_NAME: ${{ inputs.bot-name }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         MAX_INLINE_COMMENTS: ${{ inputs.max-inline-comments }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
