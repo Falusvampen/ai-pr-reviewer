@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const MAX_CONTEXT_CHARS = 8_000;
 const REASONING_EFFORTS = new Set(["low", "medium", "high", "minimal"]);
@@ -128,7 +129,7 @@ export async function callLLM({
     payload.reasoning = { effort: reasoningEffort };
   }
 
-  const response = await fetch(endpoint, {
+  const sendRequest = () => fetch(endpoint, {
     method: "POST",
     signal: AbortSignal.timeout(45_000),
     headers: {
@@ -137,6 +138,13 @@ export async function callLLM({
     },
     body: JSON.stringify(payload),
   });
+
+  let response = await sendRequest();
+  if (response.status === 429 || (response.status >= 500 && response.status < 600)) {
+    await response.body?.cancel().catch(() => {});
+    await delay(2_000);
+    response = await sendRequest();
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -152,21 +160,58 @@ export async function callLLM({
   return { content, usage: data.usage };
 }
 
-/**
- * Post a Pull Request review with inline comments via the GitHub Pull Request Reviews API.
- */
-export async function postPRReview({ body, comments, github }) {
-  const { repo, prNumber, token, commitId } = github;
-
+function getPRReviewsRequest({ repo, prNumber, token }) {
   if (!repo || !prNumber || !token) {
     throw new Error(
       "Missing GITHUB_REPOSITORY, PR_NUMBER, or GITHUB_TOKEN environment variables.",
     );
   }
 
-  const url = `https://api.github.com/repos/${repo}/pulls/${prNumber}/reviews`;
+  return {
+    url: `https://api.github.com/repos/${repo}/pulls/${prNumber}/reviews`,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "ai-pr-reviewer",
+    },
+  };
+}
+
+export async function hasExistingReviewForCommit(github, botName = "🤖 AI Tech Lead Review") {
+  const { commitId } = github;
+  if (!commitId) return false;
+
+  const { url, headers } = getPRReviewsRequest(github);
+  for (let page = 1; ; page += 1) {
+    const response = await fetch(`${url}?per_page=100&page=${page}`, {
+      headers,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      throw new Error(`GitHub API review listing failed (${response.status}).`);
+    }
+
+    const reviews = await response.json();
+    if (reviews.some((review) =>
+      review.commit_id === commitId &&
+      typeof review.body === "string" &&
+      review.body.startsWith(`## ${botName}`),
+    )) {
+      return true;
+    }
+
+    if (!response.headers.get("link")?.includes('rel="next"')) return false;
+  }
+}
+
+/**
+ * Post a Pull Request review with inline comments via the GitHub Pull Request Reviews API.
+ */
+export async function postPRReview({ body, comments, github }) {
+  const { url, headers } = getPRReviewsRequest(github);
   const payload = {
-    commit_id: commitId,
+    commit_id: github.commitId,
     event: "COMMENT",
     body,
     comments,
@@ -176,11 +221,8 @@ export async function postPRReview({ body, comments, github }) {
     method: "POST",
     signal: AbortSignal.timeout(20_000),
     headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
+      ...headers,
       "Content-Type": "application/json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "ai-pr-reviewer",
     },
     body: JSON.stringify(payload),
   });
@@ -193,6 +235,6 @@ export async function postPRReview({ body, comments, github }) {
   }
 
   console.log(
-    `Posted AI PR review with ${comments.length} inline comment(s) on PR #${prNumber}.`,
+    `Posted AI PR review with ${comments.length} inline comment(s) on PR #${github.prNumber}.`,
   );
 }
