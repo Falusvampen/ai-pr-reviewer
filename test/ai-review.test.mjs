@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { callLLM } from "../src/clients.mjs";
+import { fileURLToPath } from "node:url";
+import { callLLM, hasExistingReviewForCommit } from "../src/clients.mjs";
 import {
   annotateDiffWithLineNumbers,
   filterAndTruncateDiff,
@@ -154,6 +156,14 @@ test("truncates at the last complete diff line within the budget", () => {
   });
 });
 
+const llmRequest = {
+  systemPrompt: "System prompt",
+  userPrompt: "User prompt",
+  apiKey: "test-key",
+  baseUrl: "https://example.invalid/v1",
+  model: "test-model",
+};
+
 test("only sends reasoning effort for the four supported values", async (t) => {
   const fetchMock = t.mock.method(globalThis, "fetch", async () =>
     Response.json({ choices: [{ message: { content: "{}" } }] }),
@@ -171,20 +181,154 @@ test("only sends reasoning effort for the four supported values", async (t) => {
   ];
 
   for (const [reasoningEffort, reasoning] of cases) {
-    await callLLM({
-      systemPrompt: "System prompt",
-      userPrompt: "User prompt",
-      apiKey: "test-key",
-      baseUrl: "https://example.invalid/v1",
-      model: "test-model",
-      reasoningEffort,
-    });
+    await callLLM({ ...llmRequest, reasoningEffort });
 
     const [, request] = fetchMock.mock.calls.at(-1).arguments;
     const payload = JSON.parse(request.body);
     assert.equal(Object.hasOwn(payload, "reasoning"), reasoning !== undefined);
     assert.deepEqual(payload.reasoning, reasoning);
     assert.deepEqual(payload.usage, { include: true });
+  }
+});
+
+test("retries once after a two-second delay for HTTP 429 and 5xx", async (t) => {
+  const limited = [429, 200];
+  const unavailable = [503, 502];
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url) => {
+    const queue = url.includes("/rate-limited/") ? limited : unavailable;
+    const status = queue.shift();
+    assert.ok(status, "unexpected extra request");
+    return new Response('{"choices":[{"message":{"content":"{}"}}]}', { status });
+  });
+
+  const started = performance.now();
+  const [result] = await Promise.all([
+    callLLM({ ...llmRequest, baseUrl: "https://example.invalid/rate-limited" }),
+    assert.rejects(callLLM(llmRequest), /HTTP 502/),
+  ]);
+
+  assert.ok(performance.now() - started >= 1950);
+  assert.equal(result.content, "{}");
+  assert.equal(fetchMock.mock.callCount(), 4);
+  const [, firstRequest] = fetchMock.mock.calls[0].arguments;
+  const [, retryRequest] = fetchMock.mock.calls[2].arguments;
+  assert.notEqual(firstRequest.signal, retryRequest.signal);
+});
+
+test("does not retry HTTP client errors or timeouts", async (t) => {
+  const responses = [400, 401, 403, new DOMException("Timed out", "TimeoutError")];
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => {
+    const response = responses.shift();
+    assert.ok(response, "unexpected extra request");
+    if (response instanceof Error) throw response;
+    return new Response(null, { status: response });
+  });
+
+  for (const status of [400, 401, 403]) {
+    await assert.rejects(callLLM(llmRequest), new RegExp(`HTTP ${status}`));
+  }
+  await assert.rejects(callLLM(llmRequest), { name: "TimeoutError" });
+  assert.equal(fetchMock.mock.callCount(), 4);
+});
+
+const github = {
+  repo: "example/project",
+  prNumber: "42",
+  token: "fixture-github-token",
+  commitId: "current-sha",
+};
+const reviewHeading = "## 🤖 AI Tech Lead Review";
+const customBotName = "Acme Engineering Review";
+const customReviewHeading = `## ${customBotName}`;
+
+test("checks review pages for the exact commit and configured heading", async (t) => {
+  const reviewsUrl = "https://api.github.com/repos/example/project/pulls/42/reviews";
+  const pages = [
+    Response.json([
+      { commit_id: "older-sha", body: customReviewHeading },
+      { commit_id: github.commitId, body: reviewHeading },
+      { commit_id: github.commitId, body: "Manual review" },
+      { commit_id: github.commitId, body: null },
+    ], { headers: { Link: `<${reviewsUrl}?per_page=100&page=2>; rel="next"` } }),
+    Response.json([{ commit_id: github.commitId, body: `${customReviewHeading}\n\nReview.` }]),
+    Response.json([{ commit_id: github.commitId, body: reviewHeading }]),
+    Response.json([{ commit_id: github.commitId, body: reviewHeading }]),
+    new Response(null, { status: 403 }),
+  ];
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => pages.shift());
+
+  assert.equal(await hasExistingReviewForCommit(github, customBotName), true);
+  assert.equal(await hasExistingReviewForCommit(github, customBotName), false);
+  assert.equal(await hasExistingReviewForCommit(github), true);
+  await assert.rejects(hasExistingReviewForCommit(github), /review listing failed \(403\)/);
+  assert.deepEqual(fetchMock.mock.calls.map(({ arguments: args }) => args[0]), [
+    `${reviewsUrl}?per_page=100&page=1`,
+    `${reviewsUrl}?per_page=100&page=2`,
+    `${reviewsUrl}?per_page=100&page=1`,
+    `${reviewsUrl}?per_page=100&page=1`,
+    `${reviewsUrl}?per_page=100&page=1`,
+  ]);
+  const [, request] = fetchMock.mock.calls[0].arguments;
+  assert.equal(request.headers.Authorization, `Bearer ${github.token}`);
+  assert.ok(request.signal instanceof AbortSignal);
+});
+
+const diffFixture = "diff --git a/example.js b/example.js\n@@ -0,0 +1 @@\n+hello\n";
+
+function runReview({ fetchMock, failOnError = "false", botName = "", args = [] }) {
+  const preload = `data:text/javascript,${encodeURIComponent(fetchMock)}`;
+  const entrypoint = fileURLToPath(new URL("../src/ai-review.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", preload, entrypoint, ...args], {
+    env: {
+      ...process.env,
+      BOT_NAME: botName,
+      FAIL_ON_ERROR: failOnError,
+      GITHUB_REPOSITORY: github.repo,
+      GITHUB_TOKEN: github.token,
+      PR_NUMBER: github.prNumber,
+      PR_HEAD_SHA: github.commitId,
+      LLM_API_KEY: "fixture-llm-key",
+      LLM_BASE_URL: llmRequest.baseUrl,
+    },
+    input: diffFixture,
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+test("skips the LLM and review submission when the custom bot already reviewed the commit", () => {
+  const result = runReview({
+    failOnError: "true",
+    botName: customBotName,
+    fetchMock: `globalThis.fetch = async (url, options) => {
+      if (url.endsWith('/pulls/42')) return new Response(${JSON.stringify(diffFixture)});
+      if (url.includes('/reviews?') && !options.method) {
+        return Response.json([{ commit_id: 'current-sha', body: ${JSON.stringify(customReviewHeading)} }]);
+      }
+      throw new Error('Unexpected request');
+    };`,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /already exists for this commit/);
+});
+
+test("warns safely by default and exits with failure in strict or local mode", () => {
+  const fetchMock = `globalThis.fetch = async () => {
+    throw new Error('Failed for fixture-github-token at 50%\\r\\n::error::unexpected');
+  };`;
+  const soft = runReview({ fetchMock });
+  assert.equal(soft.status, 0, soft.stderr);
+  assert.equal(soft.stdout.trim(),
+    "::warning::AI PR Review skipped due to error: Failed for [redacted] at 50%25%0D%0A::error::unexpected",
+  );
+
+  for (const options of [{ failOnError: "true" }, { args: ["--local"] }]) {
+    const result = runReview({ fetchMock, ...options });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /AI PR review failed: Failed for \[redacted\]/);
   }
 });
 
@@ -222,6 +366,57 @@ test("keeps valid comments and moves out-of-range comments to fallback notes", (
       },
     ],
     fallbackNotes: ["- 🔵 **Suggestion:** **`src/main.js:6`**: Handle the empty case."],
+  });
+});
+
+const parsedReviewFixture = {
+  verdict: "COMMENT",
+  summary: "Review complete.",
+  comments: [{
+    path: "src/main.js",
+    line: 4,
+    category: "suggestion",
+    body: "Add a null check.",
+  }],
+};
+const rawReviewFixture = JSON.stringify(parsedReviewFixture);
+
+test("parses raw JSON review responses", () => {
+  assert.deepEqual(parseLLMReview(`  ${rawReviewFixture}\n`, 5), parsedReviewFixture);
+});
+
+test("parses review JSON inside outer Markdown fences", () => {
+  assert.deepEqual(parseLLMReview(`\n\`\`\`json\n${rawReviewFixture}\n\`\`\`\n`, 5), parsedReviewFixture);
+});
+
+test("preserves nested Markdown code fences in comment bodies", () => {
+  const body = "Example:\n```js\nconst options = {};\n```";
+  const expected = {
+    ...parsedReviewFixture,
+    comments: [{ ...parsedReviewFixture.comments[0], body }],
+  };
+  const response = `\`\`\`json\n${JSON.stringify(expected, null, 2)}\n\`\`\``;
+
+  assert.deepEqual(parseLLMReview(response, 5), expected);
+});
+
+test("falls back to the JSON object when leading and trailing prose are present", () => {
+  const response = `Here is the review:\n${rawReviewFixture}\nEnd of review.`;
+
+  assert.deepEqual(parseLLMReview(response, 5), parsedReviewFixture);
+});
+
+test("reports a bounded, single-line excerpt for malformed review JSON", () => {
+  const response = `Invalid\r\n\x1b[31m\u2028{broken ${"x".repeat(200)}} tail`;
+  const prefix = "Failed to parse LLM response as JSON: ";
+
+  assert.throws(() => parseLLMReview(response, 5), (error) => {
+    assert.ok(error.message.startsWith(prefix));
+    const excerpt = error.message.slice(prefix.length);
+    assert.match(excerpt, /^Invalid +\[31m +\{broken /);
+    assert.doesNotMatch(excerpt, /[\r\n\x1b\u2028]|tail/);
+    assert.equal(excerpt.length, 200);
+    return true;
   });
 });
 
@@ -359,6 +554,8 @@ test("instructs the model to treat assumptions about unseen code as verification
   assert.match(prompt, /brief verification questions and use `"verify"`/);
   assert.match(prompt, /Never return `"REQUEST_CHANGES"` based solely on unverified assumptions/);
   assert.ok(prompt.includes('"category": "bug" | "verify" | "suggestion"'));
+  assert.match(prompt, /Return only a raw, valid JSON object/);
+  assert.match(prompt, /outer Markdown code fences \(```\) or include prose before or after/);
 });
 
 test("XML-escapes PR metadata and diff content in the user prompt", () => {
