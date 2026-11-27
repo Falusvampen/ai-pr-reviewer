@@ -63,7 +63,7 @@ Keep the checkout step and replace the reviewer step with these two steps. The w
 
 Commit Markdown files such as `.github/review-context/adr-001-api-boundaries.md` to the base branch. Write concrete rules the reviewer can check against a diff. The action reads the directory's `.md` files in filename order with an 8,000-character context budget and asks the model to cite relevant rules by filename, for example `[Policy: adr-001-api-boundaries.md]`. Set `review-context-dir` to use a different directory.
 
-The reviewer skips common lockfiles, build output under `dist/` and `build/`, and binary patches. It truncates the remaining diff before adding line numbers.
+The reviewer skips common lockfiles, build output under `dist/` and `build/`, binary patches, minified JavaScript and CSS, source maps, SVGs, snapshots, and `*.generated.*` files. It removes Git index and mode headers before truncating the diff and adding line numbers.
 
 ## Inputs Reference Table
 
@@ -73,6 +73,7 @@ The reviewer skips common lockfiles, build output under `dist/` and `build/`, an
 | `llm-api-key` | Yes | — | API key for the configured LLM endpoint. |
 | `llm-base-url` | No | `https://openrouter.ai/api/v1` | OpenAI-compatible API base URL. |
 | `llm-model` | No | `google/gemini-4-argon` | Model identifier understood by the provider. |
+| `reasoning-effort` | No | Empty | Optional reasoning effort for supported models. Accepts `low`, `medium`, `high`, or `minimal`. Leave empty for the model default. |
 | `review-context-dir` | No | `.github/review-context` | Markdown context directory relative to the workspace. |
 | `bot-name` | No | `🤖 AI Tech Lead Review` | Review heading. |
 | `max-diff-chars` | No | `12000` | Positive integer character budget before line annotation. |
