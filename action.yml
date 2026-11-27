@@ -19,6 +19,10 @@ inputs:
     description: 'LLM model identifier'
     required: false
     default: 'google/gemini-4-argon'
+  reasoning-effort:
+    description: 'Optional reasoning effort for supported models (e.g., low, medium, high). Leave empty for model default.'
+    required: false
+    default: ''
   review-context-dir:
     description: 'Directory containing markdown ADR/policy files for review context'
     required: false
@@ -51,6 +55,7 @@ runs:
         LLM_API_KEY: ${{ inputs.llm-api-key }}
         LLM_BASE_URL: ${{ inputs.llm-base-url }}
         LLM_MODEL: ${{ inputs.llm-model }}
+        REASONING_EFFORT: ${{ inputs.reasoning-effort }}
         REVIEW_CONTEXT_DIR: ${{ inputs.review-context-dir }}
         BOT_NAME: ${{ inputs.bot-name }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
