@@ -14,6 +14,7 @@ import {
   buildSystemPrompt,
   buildUserPrompt,
   parseLLMReview,
+  resolveReviewVerdict,
   validateComments,
 } from "./review.mjs";
 
@@ -50,7 +51,7 @@ async function main() {
   };
   const botName = process.env.BOT_NAME?.trim() || "🤖 AI Tech Lead Review";
   const model = process.env.LLM_MODEL || "google/gemini-4-argon";
-  const maxDiffChars = readIntegerEnv("MAX_DIFF_CHARS", 12_000, 1);
+  const maxDiffChars = readIntegerEnv("MAX_DIFF_CHARS", 30_000, 1);
   const maxInlineComments = readIntegerEnv("MAX_INLINE_COMMENTS", 5, 0);
 
   try {
@@ -105,7 +106,7 @@ async function main() {
       botName,
       model,
       maxDiffChars,
-      verdict,
+      verdict: resolveReviewVerdict(verdict, truncated),
       summary,
       fallbackNotes,
       truncated,

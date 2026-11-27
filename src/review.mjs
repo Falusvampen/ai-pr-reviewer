@@ -154,6 +154,10 @@ export function validateComments(comments, validLines) {
   return { validInlineComments, fallbackNotes };
 }
 
+export function resolveReviewVerdict(verdict, truncated) {
+  return truncated && verdict === "APPROVE" ? "COMMENT" : verdict;
+}
+
 /**
  * Format the top-level Pull Request review body.
  */
@@ -191,11 +195,22 @@ export function buildReviewBody({
   }
 
   const footer = [`Model: \`${model}\``];
-  if (Number.isSafeInteger(usage?.total_tokens) && usage.total_tokens >= 0) {
-    footer.push(`${usage.total_tokens.toLocaleString("en-US")} tokens`);
-  } else {
-    footer.push("Token count unavailable");
+  let tokenCount =
+    Number.isSafeInteger(usage?.total_tokens) && usage.total_tokens >= 0
+      ? `${usage.total_tokens.toLocaleString("en-US")} tokens`
+      : "Token count unavailable";
+  const cachedTokens = usage?.prompt_tokens_details?.cached_tokens;
+  if (Number.isSafeInteger(cachedTokens) && cachedTokens > 0) {
+    const promptTokens = usage.prompt_tokens;
+    let cacheDetails = `${cachedTokens.toLocaleString("en-US")} cached`;
+    if (Number.isSafeInteger(promptTokens) && promptTokens > 0) {
+      const cachedPercentage = Math.round((cachedTokens / promptTokens) * 100);
+      cacheDetails += ` · ${cachedPercentage}%`;
+    }
+    tokenCount += ` (${cacheDetails})`;
   }
+  footer.push(tokenCount);
+
   const directCost = Number.isFinite(usage?.cost) ? usage.cost : null;
   const upstreamCost = Number.isFinite(
     usage?.cost_details?.upstream_inference_cost,

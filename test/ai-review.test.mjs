@@ -8,6 +8,7 @@ import {
 import {
   buildReviewBody,
   buildUserPrompt,
+  resolveReviewVerdict,
   sanitizeMarkdownImages,
   validateComments,
 } from "../src/review.mjs";
@@ -220,13 +221,64 @@ test("keeps valid comments and moves out-of-range comments to fallback notes", (
 const review = {
   botName: "Review Bot",
   model: "test-model",
-  maxDiffChars: 12_000,
+  maxDiffChars: 30_000,
   verdict: "COMMENT",
   summary: "Review summary.",
   fallbackNotes: [],
   truncated: false,
   skippedFiles: [],
 };
+
+test("downgrades only approvals on truncated diffs", () => {
+  assert.equal(resolveReviewVerdict("APPROVE", true), "COMMENT");
+  assert.equal(resolveReviewVerdict("APPROVE", false), "APPROVE");
+  assert.equal(resolveReviewVerdict("COMMENT", true), "COMMENT");
+  assert.equal(resolveReviewVerdict("REQUEST_CHANGES", true), "REQUEST_CHANGES");
+});
+
+test("shows cached tokens and the rounded share of prompt tokens in the footer", () => {
+  const body = buildReviewBody({
+    ...review,
+    usage: {
+      total_tokens: 3163,
+      prompt_tokens: 2709,
+      prompt_tokens_details: { cached_tokens: 1800 },
+      cost: 0.01,
+    },
+  });
+
+  assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens (1,800 cached · 66%) · $0.0100 USD*"));
+});
+
+test("shows the cached count without a percentage when prompt tokens are unavailable or invalid", () => {
+  for (const promptTokens of [undefined, 0, -1, 2.5, "2709"]) {
+    const body = buildReviewBody({
+      ...review,
+      usage: {
+        total_tokens: 3163,
+        prompt_tokens: promptTokens,
+        prompt_tokens_details: { cached_tokens: 1800 },
+      },
+    });
+
+    assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens (1,800 cached)*"));
+  }
+});
+
+test("keeps the token footer unchanged when cached tokens are unavailable or invalid", () => {
+  for (const cachedTokens of [undefined, 0, -1, 2.5, "1800"]) {
+    const body = buildReviewBody({
+      ...review,
+      usage: {
+        total_tokens: 3163,
+        prompt_tokens: 2709,
+        prompt_tokens_details: { cached_tokens: cachedTokens },
+      },
+    });
+
+    assert.ok(body.endsWith("*Model: `test-model` · 3,163 tokens*"));
+  }
+});
 
 test("formats direct provider cost and gives it precedence over upstream cost", () => {
   const body = buildReviewBody({
