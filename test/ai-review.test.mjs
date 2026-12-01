@@ -164,30 +164,39 @@ const llmRequest = {
   model: "test-model",
 };
 
-test("only sends reasoning effort for the four supported values", async (t) => {
+test("sends provider-specific usage and reasoning fields based on the endpoint hostname", async (t) => {
   const fetchMock = t.mock.method(globalThis, "fetch", async () =>
     Response.json({ choices: [{ message: { content: "{}" } }] }),
   );
 
-  const cases = [
-    [undefined, undefined],
-    ["", undefined],
-    [" ", undefined],
-    ["invalid", undefined],
-    ["low", { effort: "low" }],
-    ["medium", { effort: "medium" }],
-    ["high", { effort: "high" }],
-    ["minimal", { effort: "minimal" }],
+  const endpoints = [
+    ["https://openrouter.ai/api/v1", true],
+    ["https://api.openrouter.ai/api/v1", true],
+    ["https://api.openai.com/v1", false],
+    ["https://notopenrouter.ai/v1", false],
+    ["https://openrouter.ai.example.invalid/v1", false],
+    ["https://example.invalid/openrouter.ai/v1", false],
   ];
+  const validEfforts = ["low", "medium", "high", "minimal"];
 
-  for (const [reasoningEffort, reasoning] of cases) {
-    await callLLM({ ...llmRequest, reasoningEffort });
+  for (const [baseUrl, isOpenRouter] of endpoints) {
+    for (const reasoningEffort of [undefined, "", " ", "invalid", ...validEfforts]) {
+      await callLLM({ ...llmRequest, baseUrl, reasoningEffort });
 
-    const [, request] = fetchMock.mock.calls.at(-1).arguments;
-    const payload = JSON.parse(request.body);
-    assert.equal(Object.hasOwn(payload, "reasoning"), reasoning !== undefined);
-    assert.deepEqual(payload.reasoning, reasoning);
-    assert.deepEqual(payload.usage, { include: true });
+      const [, request] = fetchMock.mock.calls.at(-1).arguments;
+      const payload = JSON.parse(request.body);
+      const hasValidEffort = validEfforts.includes(reasoningEffort);
+      const expectedFields = {};
+      if (isOpenRouter) {
+        expectedFields.usage = { include: true };
+        if (hasValidEffort) expectedFields.reasoning = { effort: reasoningEffort };
+      } else if (hasValidEffort) {
+        expectedFields.reasoning_effort = reasoningEffort;
+      }
+
+      const { model, temperature, messages, ...providerFields } = payload;
+      assert.deepEqual(providerFields, expectedFields, `${baseUrl} with effort ${JSON.stringify(reasoningEffort)}`);
+    }
   }
 });
 
