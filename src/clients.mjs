@@ -116,17 +116,25 @@ export async function callLLM({
   const endpoint = rawBaseUrl.endsWith("/chat/completions")
     ? rawBaseUrl
     : `${rawBaseUrl}/chat/completions`;
+  const { hostname } = new URL(endpoint);
+  const isOpenRouter = hostname === "openrouter.ai" || hostname.endsWith(".openrouter.ai");
   const payload = {
     model,
     temperature: 0.2,
-    usage: { include: true },
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
   };
+  if (isOpenRouter) {
+    payload.usage = { include: true };
+  }
   if (REASONING_EFFORTS.has(reasoningEffort)) {
-    payload.reasoning = { effort: reasoningEffort };
+    if (isOpenRouter) {
+      payload.reasoning = { effort: reasoningEffort };
+    } else {
+      payload.reasoning_effort = reasoningEffort;
+    }
   }
 
   const sendRequest = () => fetch(endpoint, {
