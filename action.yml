@@ -1,4 +1,4 @@
-name: 'AI PR Reviewer'
+name: 'Zero-Dep BYOK AI PR Reviewer'
 description: 'Self-contained AI Pull Request Reviewer using Node 20 ESM with zero dependencies'
 branding:
   icon: 'git-pull-request'
