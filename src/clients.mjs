@@ -120,7 +120,6 @@ export async function callLLM({
   const isOpenRouter = hostname === "openrouter.ai" || hostname.endsWith(".openrouter.ai");
   const payload = {
     model,
-    temperature: 0.2,
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
@@ -155,9 +154,10 @@ export async function callLLM({
   }
 
   if (!response.ok) {
-    throw new Error(
-      `LLM API request failed (HTTP ${response.status}) for model ${model}.`,
-    );
+    const body = await response.text().catch(() => "");
+    const details = body.replace(/\s+/g, " ").trim().slice(0, 500);
+    const message = `LLM API request failed (HTTP ${response.status}) for model ${model}`;
+    throw new Error(details ? `${message}: ${details}` : `${message}.`);
   }
 
   const data = await response.json();
