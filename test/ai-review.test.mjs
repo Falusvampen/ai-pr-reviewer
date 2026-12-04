@@ -194,9 +194,35 @@ test("sends provider-specific usage and reasoning fields based on the endpoint h
         expectedFields.reasoning_effort = reasoningEffort;
       }
 
-      const { model, temperature, messages, ...providerFields } = payload;
+      assert.equal(Object.hasOwn(payload, "temperature"), false);
+      const { model, messages, ...providerFields } = payload;
       assert.deepEqual(providerFields, expectedFields, `${baseUrl} with effort ${JSON.stringify(reasoningEffort)}`);
     }
+  }
+});
+
+test("includes normalized provider error details capped at 500 characters", async (t) => {
+  const summary = "Unsupported parameter: temperature";
+  const expectedDetails = `${summary} ${"x".repeat(499 - summary.length)}`;
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(` \n Unsupported\tparameter:\r\n  temperature  ${"x".repeat(500)} `, { status: 400 }),
+  );
+
+  await assert.rejects(callLLM(llmRequest), {
+    message: `LLM API request failed (HTTP 400) for model test-model: ${expectedDetails}`,
+  });
+});
+
+test("uses the default error message when provider details are empty or unreadable", async (t) => {
+  const unreadable = new Response("details", { status: 400 });
+  await unreadable.text();
+  const responses = [new Response(null, { status: 400 }), new Response(" \n\t ", { status: 400 }), unreadable];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+
+  for (let index = 0; index < 3; index += 1) {
+    await assert.rejects(callLLM(llmRequest), {
+      message: "LLM API request failed (HTTP 400) for model test-model.",
+    });
   }
 });
 
